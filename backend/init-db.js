@@ -62,12 +62,8 @@ async function runSqlFile(filename) {
   }
   console.log(`init-db: ${process.env.DB_NAME}@${process.env.DB_HOST}`);
   if (await tableExists('hotels')) {
-    console.log('init-db: schema present. Running update scripts just in case...');
-    await runSqlFile('005_seed_images.sql');
-    await runSqlFile('007_hotel_coords.sql');
-    console.log('init-db: updates applied.');
-    await pool.end();
-    return;
+    console.log('init-db: wiping existing tables to load the new 6 hotels...');
+    await pool.query('DROP TABLE IF EXISTS room_reviews, hotel_reviews, bookings, customers, room_amenities, hotel_amenities, amenities, rooms, hotel_images, saved_hotels, hotels, hosts CASCADE;');
   }
   console.log('init-db: empty database — loading schema + seed…');
   for (const file of SQL_ORDER) {
