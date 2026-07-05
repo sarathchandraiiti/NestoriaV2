@@ -47,10 +47,10 @@ export default function BecomeHostScreen() {
                 <Photo hue="forest" src="https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?w=1600&q=80&auto=format&fit=crop" alt="Resort" />
                 <div className="hero-photo-meta">
                   <div>
-                    <div className="serif" style={{ fontSize: 22, lineHeight: 1.1 }}>House of Cardamom</div>
-                    <div className="mono mt-2">Madikeri · Coorg</div>
+                    <div className="serif" style={{ fontSize: 22, lineHeight: 1.1 }}>Mandrem Saltwater House</div>
+                    <div className="mono mt-2">Mandrem · Goa</div>
                   </div>
-                  <div className="mono">est. 1934</div>
+                  <div className="mono">est. 2018</div>
                 </div>
               </div>
             </div>
@@ -65,7 +65,7 @@ export default function BecomeHostScreen() {
             <div style={{ position: 'absolute', inset: 0, background: 'rgba(24, 18, 14, 0.75)', backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)' }}/>
         </div>
 
-        <div className="container-wide relative" style={{ zIndex: 1, color: 'white' }}>
+        <div className="container-wide" style={{ position: 'relative', zIndex: 1, color: 'white' }}>
           <div className="stats-grid mb-10" style={{ borderBottom: '1px solid rgba(255,255,255,0.15)', paddingBottom: 48 }}>
             <div><div className="stat-num" style={{ color: 'white' }}>10%</div><div className="stat-label" style={{ color: 'rgba(255,255,255,0.7)' }}>Flat commission</div></div>
             <div><div className="stat-num" style={{ color: 'white' }}>4<span style={{fontSize:24,opacity:.5}}>%</span></div><div className="stat-label" style={{ color: 'rgba(255,255,255,0.7)' }}>Cancellation rate</div></div>
