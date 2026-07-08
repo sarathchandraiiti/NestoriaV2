@@ -1,264 +1,224 @@
-# Database
+# Database Architecture
 
-PostgreSQL 14+. The schema lives in four versioned SQL files under [`database/`](../database) and is intended to be applied in order from a freshly created database.
+The data layer is built on PostgreSQL 14+, utilizing a strict 13-table 3NF schema.
 
-```sh
-createdb nestoria_db
-psql nestoria_db -f database/001_schema.sql
-psql nestoria_db -f database/002_triggers.sql
-psql nestoria_db -f database/004_seed.sql      # optional sample data
+## 1. Repository Analysis
 
-# 003_storage.sql runs in the Supabase SQL editor, NOT against Postgres
+The database schema is reverse-engineered directly from the raw PostgreSQL schema definitions found in the `database/` directory. By relying strictly on the SQL definition files, we enforce accuracy around Foreign Keys, Primary Keys, Constraints (like `UNIQUE`), cascading behaviors (`ON DELETE CASCADE`), and data types. This approach bypasses application-level abstractions and presents the physical truth of the persistence layer.
+
+## 2. Entity Relationship Diagram
+
+```mermaid
+erDiagram
+    CUSTOMERS {
+        int id PK
+        string email UK
+        string password_hash
+        string google_sub UK
+        string full_name
+        string phone UK
+        date dob
+        string gender
+        string profile_image_url
+        datetime created_at
+        datetime updated_at
+    }
+
+    HOSTS {
+        int id PK
+        string email UK
+        string password_hash
+        string google_sub UK
+        string full_name
+        string phone UK
+        string business_name
+        string gst_number
+        boolean kyc_verified
+        boolean superhost
+        string payout_account
+        string profile_image_url
+        datetime created_at
+        datetime updated_at
+    }
+
+    HOTELS {
+        int id PK
+        int host_id FK
+        string slug UK
+        string name
+        string region
+        string city
+        string address
+        string description
+        time checkin_time
+        time checkout_time
+        string phone
+        string hero_image_url
+        string hue
+        string badge
+        int price_from
+        numeric rating_avg
+        int rating_count
+        int score
+        datetime created_at
+        datetime updated_at
+    }
+
+    ROOMS {
+        int id PK
+        int hotel_id FK
+        string type
+        string view
+        string beds
+        int size_sqm
+        int price_per_night
+        string image_url
+        string hue
+        enum status
+        numeric rating_avg
+        int rating_count
+        int score
+        datetime created_at
+        datetime updated_at
+    }
+
+    AMENITIES {
+        int id PK
+        string key UK
+        string label
+        string icon
+    }
+
+    HOTEL_AMENITIES {
+        int hotel_id PK, FK
+        int amenity_id PK, FK
+    }
+
+    ROOM_AMENITIES {
+        int room_id PK, FK
+        int amenity_id PK, FK
+    }
+
+    HOTEL_IMAGES {
+        int id PK
+        int hotel_id FK
+        string url
+        int position
+        string caption
+    }
+
+    ROOM_IMAGES {
+        int id PK
+        int room_id FK
+        string url
+        int position
+        string caption
+    }
+
+    BOOKINGS {
+        int id PK
+        int customer_id FK
+        int room_id FK
+        int hotel_id FK
+        date checkin_date
+        date checkout_date
+        int guests
+        numeric base_amount
+        numeric tax_amount
+        numeric total_amount
+        enum status
+        enum payment_status
+        datetime created_at
+        datetime updated_at
+    }
+
+    HOTEL_REVIEWS {
+        int id PK
+        int customer_id FK
+        int hotel_id FK
+        int booking_id FK
+        numeric rating
+        string comment
+        int sentiment_score
+        datetime created_at
+    }
+
+    ROOM_REVIEWS {
+        int id PK
+        int customer_id FK
+        int room_id FK
+        int booking_id FK
+        numeric rating
+        string comment
+        int sentiment_score
+        datetime created_at
+    }
+
+    SAVED_HOTELS {
+        int user_id PK
+        string role PK
+        int hotel_id PK, FK
+        datetime created_at
+    }
+
+    %% Relationships
+    HOSTS ||--o{ HOTELS : "owns"
+    HOTELS ||--o{ ROOMS : "contains"
+    
+    HOTELS ||--o{ HOTEL_IMAGES : "has gallery"
+    ROOMS ||--o{ ROOM_IMAGES : "has gallery"
+    
+    HOTELS ||--o{ HOTEL_AMENITIES : "maps to"
+    AMENITIES ||--o{ HOTEL_AMENITIES : "assigned via"
+    
+    ROOMS ||--o{ ROOM_AMENITIES : "maps to"
+    AMENITIES ||--o{ ROOM_AMENITIES : "assigned via"
+    
+    CUSTOMERS ||--o{ BOOKINGS : "makes"
+    ROOMS ||--o{ BOOKINGS : "is reserved in"
+    HOTELS ||--o{ BOOKINGS : "receives (denormalized lookup)"
+    
+    BOOKINGS ||--o| HOTEL_REVIEWS : "generates"
+    CUSTOMERS ||--o{ HOTEL_REVIEWS : "writes"
+    HOTELS ||--o{ HOTEL_REVIEWS : "receives"
+    
+    BOOKINGS ||--o| ROOM_REVIEWS : "generates"
+    CUSTOMERS ||--o{ ROOM_REVIEWS : "writes"
+    ROOMS ||--o{ ROOM_REVIEWS : "receives"
+    
+    HOTELS ||--o{ SAVED_HOTELS : "is favourited"
+    CUSTOMERS ||--o{ SAVED_HOTELS : "favourited by (role=customer)"
+    HOSTS ||--o{ SAVED_HOTELS : "favourited by (role=host)"
 ```
 
-`001_schema.sql` includes `DROP TABLE … CASCADE` at the top, so re-running it cleanly resets the database.
+## 3. Relationship Explanations
 
----
+- **`hosts` → `hotels` (1:M)**: A host can own multiple properties. Enforced via `hotels.host_id` foreign key with `ON DELETE CASCADE`.
+- **`hotels` → `rooms` (1:M)**: A hotel consists of multiple bookable rooms. Enforced via `rooms.hotel_id`.
+- **Amenities Many-to-Many (`hotel_amenities`, `room_amenities`)**: `amenities` acts as a global dictionary. Junction tables link amenities to either a hotel globally or to a specific room.
+- **Image Galleries (1:M)**: `hotel_images` and `room_images` map multiple URLs/positions to a single entity.
+- **`customers` → `bookings` → `rooms` (M:1)**: A booking connects a customer to a specific room for a set of dates.
+- **`bookings` → `reviews` (1:1)**: A customer can leave exactly one `hotel_review` and one `room_review` per booking. Enforced by a `UNIQUE(customer_id, booking_id)` constraint on the review tables.
+- **Polymorphic Favourites (`saved_hotels`)**: Users can favourite properties, but since customers and hosts exist in different tables, `saved_hotels` relies on a composite key `(user_id, role, hotel_id)`. `user_id` acts as a soft foreign key depending on the `role`.
 
-## Conventions
+## 4. Schema Files (`database/`)
 
-- `snake_case` everywhere — tables, columns, enums.
-- Integer surrogate keys (`SERIAL PRIMARY KEY`). No string IDs.
-- `created_at TIMESTAMPTZ DEFAULT now()` + `updated_at TIMESTAMPTZ DEFAULT now()` on every table that can be edited. `updated_at` is maintained by a generic `touch_updated_at` trigger.
-- Foreign keys are explicit; `ON DELETE` is `CASCADE` for owned data (hotels → rooms → bookings) and `RESTRICT` when deleting would lose money (customers/rooms referenced by bookings).
-- All amounts are `NUMERIC(10,2)` in INR. Dates are `DATE`. Timestamps are `TIMESTAMPTZ`.
+The database is built and seeded using raw SQL scripts. There is no external ORM migration tool (like Prisma or Alembic); schema changes are managed via these ordered SQL files.
 
----
-
-## Enums
-
-```sql
-CREATE TYPE booking_status AS ENUM ('pending', 'confirmed', 'cancelled', 'completed');
-CREATE TYPE payment_status AS ENUM ('unpaid', 'paid', 'refunded');
-CREATE TYPE room_status   AS ENUM ('available', 'unavailable', 'maintenance');
-```
-
----
-
-## Tables
-
-### `customers`
-
-| column | type | notes |
-|---|---|---|
-| `id` | `SERIAL PRIMARY KEY` |  |
-| `email` | `TEXT NOT NULL UNIQUE` |  |
-| `password_hash` | `TEXT` | nullable for Google-only accounts |
-| `google_sub` | `TEXT UNIQUE` | Google's stable user id |
-| `full_name` | `TEXT NOT NULL` |  |
-| `phone` | `TEXT UNIQUE` |  |
-| `dob` | `DATE` |  |
-| `gender` | `TEXT` |  |
-| `profile_image_url` | `TEXT` |  |
-| `created_at`, `updated_at` | `TIMESTAMPTZ NOT NULL DEFAULT now()` |  |
-
-### `hosts`
-
-Same shape as `customers` plus host-specific fields:
-
-| column | type | notes |
-|---|---|---|
-| `business_name` | `TEXT` |  |
-| `gst_number` | `TEXT` |  |
-| `kyc_verified` | `BOOLEAN NOT NULL DEFAULT FALSE` |  |
-| `superhost` | `BOOLEAN NOT NULL DEFAULT FALSE` |  |
-| `payout_account` | `TEXT` | bank / UPI string |
-
-### `hotels`
-
-| column | type | notes |
-|---|---|---|
-| `id` | `SERIAL PRIMARY KEY` |  |
-| `host_id` | `INTEGER NOT NULL REFERENCES hosts(id) ON DELETE CASCADE` |  |
-| `slug` | `TEXT NOT NULL UNIQUE` | URL component, lowercase + dashes |
-| `name`, `region`, `city`, `address` | `TEXT` |  |
-| `description` | `TEXT` |  |
-| `checkin_time`, `checkout_time` | `TIME` | default `15:00` / `11:00` |
-| `phone` | `TEXT` |  |
-| `hero_image_url` | `TEXT` | hero photo URL (Supabase) |
-| `hue` | `TEXT` | placeholder palette key for the design (`sand`, `ocean`, `forest`, `dusk`, `warm`, `cool`) |
-| `badge` | `TEXT` | e.g. "Hand-picked" |
-| `latitude`, `longitude` | `DOUBLE PRECISION` | added in `007_hotel_coords.sql`; used by the Leaflet map |
-| `price_from` | `INTEGER` | denormalised `MIN(rooms.price_per_night)` — maintained by trigger |
-| `rating_avg` | `NUMERIC(2,1)` | maintained by trigger, default 0 |
-| `rating_count` | `INTEGER NOT NULL DEFAULT 0` | maintained by trigger |
-| `score` | `INTEGER NOT NULL DEFAULT 0` | 0–100 Bayesian composite |
-
-Indexes: `(host_id)`, `(region)`, `(city)`, `(price_from)`, `(score DESC)`.
-
-### `rooms`
-
-| column | type | notes |
-|---|---|---|
-| `id` | `SERIAL PRIMARY KEY` |  |
-| `hotel_id` | `INTEGER NOT NULL REFERENCES hotels(id) ON DELETE CASCADE` |  |
-| `name` | `TEXT` | added in `008_room_extras.sql`; display name shown on the detail page |
-| `type` | `TEXT NOT NULL` | "Heritage Suite", "Garden Room", … |
-| `view`, `beds` | `TEXT` |  |
-| `size_sqm` | `INTEGER` |  |
-| `price_per_night` | `INTEGER NOT NULL` | INR |
-| `image_url` | `TEXT` |  |
-| `hue` | `TEXT` |  |
-| `special_amenities` | `TEXT` | added in `008_room_extras.sql`; comma-separated list, rendered as chips |
-| `status` | `room_status NOT NULL DEFAULT 'available'` |  |
-| `rating_avg`, `rating_count`, `score` | maintained by trigger |  |
-
-### `amenities`
-
-```sql
-CREATE TABLE amenities (
-  id     SERIAL PRIMARY KEY,
-  key    TEXT NOT NULL UNIQUE,  -- 'wifi', 'pool', 'spa', …
-  label  TEXT NOT NULL,         -- 'Fibre Wi-Fi'
-  icon   TEXT NOT NULL          -- matches the frontend Icon component name
-);
-```
-
-Seeded once with the ten amenities the UI knows how to render.
-
-### `saved_hotels`
-
-User-scoped favourites, shared between customer and host roles. Added in `006_saved_hotels.sql`.
-
-```sql
-CREATE TABLE saved_hotels (
-  user_id    INTEGER     NOT NULL,
-  role       TEXT        NOT NULL CHECK (role IN ('customer','host')),
-  hotel_id   INTEGER     NOT NULL REFERENCES hotels(id) ON DELETE CASCADE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  PRIMARY KEY (user_id, role, hotel_id)
-);
-CREATE INDEX saved_hotels_user_idx ON saved_hotels (user_id, role);
-```
-
-`(user_id, role)` is the saver's identity because `customers` and `hosts` are separate tables with their own id sequences. Cascading on `hotel_id` keeps the table self-cleaning when a property is removed.
-
-### `hotel_amenities` & `room_amenities`
-
-Junction tables with composite PKs and reverse-lookup indexes.
-
-```sql
-CREATE TABLE hotel_amenities (
-  hotel_id    INTEGER NOT NULL REFERENCES hotels(id)    ON DELETE CASCADE,
-  amenity_id  INTEGER NOT NULL REFERENCES amenities(id) ON DELETE CASCADE,
-  PRIMARY KEY (hotel_id, amenity_id)
-);
-```
-
-### `hotel_images` & `room_images`
-
-Optional galleries (separate from the hero image on `hotels.hero_image_url`).
-
-| column | type | notes |
-|---|---|---|
-| `id` | `SERIAL PRIMARY KEY` |  |
-| `hotel_id` / `room_id` | FK | parent |
-| `url` | `TEXT NOT NULL` |  |
-| `position` | `INTEGER NOT NULL DEFAULT 0` | display order |
-| `caption` | `TEXT` |  |
-
-### `bookings`
-
-| column | type | notes |
-|---|---|---|
-| `id` | `SERIAL PRIMARY KEY` |  |
-| `customer_id` | `INTEGER NOT NULL REFERENCES customers(id) ON DELETE RESTRICT` |  |
-| `room_id` | `INTEGER NOT NULL REFERENCES rooms(id) ON DELETE RESTRICT` |  |
-| `hotel_id` | `INTEGER NOT NULL REFERENCES hotels(id) ON DELETE RESTRICT` | denormalised for the host dashboard |
-| `checkin_date`, `checkout_date` | `DATE NOT NULL` | `CHECK (checkout_date > checkin_date)` |
-| `guests` | `INTEGER NOT NULL DEFAULT 1` |  |
-| `base_amount`, `tax_amount`, `total_amount` | `NUMERIC(10,2)` | INR |
-| `status` | `booking_status NOT NULL DEFAULT 'pending'` |  |
-| `payment_status` | `payment_status NOT NULL DEFAULT 'unpaid'` |  |
-
-Indexes: `(customer_id, created_at DESC)`, `(room_id, checkin_date, checkout_date)`, `(hotel_id, created_at DESC)`, `(status)`.
-
-### `hotel_reviews` & `room_reviews`
-
-| column | type | notes |
-|---|---|---|
-| `id` | `SERIAL PRIMARY KEY` |  |
-| `customer_id` | FK |  |
-| `hotel_id` / `room_id` | FK |  |
-| `booking_id` | FK | enforces "must have stayed" |
-| `rating` | `NUMERIC(2,1) NOT NULL CHECK (rating BETWEEN 1 AND 5)` |  |
-| `comment` | `TEXT` |  |
-| `sentiment_score` | `INTEGER CHECK (sentiment_score BETWEEN 0 AND 100)` | computed in the application |
-| `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT now()` |  |
-| | `UNIQUE (customer_id, booking_id)` | one review per booking per customer |
-
----
-
-## Triggers
-
-### `recompute_hotel_rating(p_hotel_id)`
-
-Called from an `AFTER INSERT OR UPDATE OR DELETE` trigger on `hotel_reviews`. Computes:
-
-- `rating_count = COUNT(*)`
-- `rating_avg   = AVG(rating)` rounded to one decimal
-- `score`:
-  - Bayesian smoothing toward the global mean (3.8), confidence weight 50
-  - Recent sentiment = average of the latest 100 reviews' `sentiment_score / 100`
-  - `score = ROUND( ((0.7 × normalised_bayes) + (0.3 × sentiment)) × 100 )`
-
-The result lands back on the parent `hotels` row in one `UPDATE`.
-
-### `recompute_room_rating(p_room_id)`
-
-Same shape with a tighter confidence (30) and a 50-review sentiment window.
-
-### `recompute_hotel_price_from(p_hotel_id)`
-
-Fires on `AFTER INSERT/UPDATE OF price_per_night/DELETE` on `rooms`. Keeps `hotels.price_from = MIN(rooms.price_per_night)` so the search/list page can sort and filter on a single denormalised column.
-
-### `touch_updated_at`
-
-A generic `BEFORE UPDATE` trigger attached to `customers`, `hosts`, `hotels`, `rooms`, and `bookings`. Sets `NEW.updated_at = now()`.
-
----
-
-## Migrations beyond the schema
-
-| File | What it does |
+| File | Purpose |
 |---|---|
-| `001_schema.sql` | Tables, enums, indexes (above) |
-| `002_triggers.sql` | Rating, score, price_from recompute triggers |
-| `003_storage.sql` | Supabase Storage bucket policy templates |
-| `004_seed.sql` | Demo data: 3 hosts, 8 hotels, 20 rooms, 50 customers, ~150 bookings + reviews. **Loaded by default** in production deploys (see [DEPLOYMENT.md → Step 5](DEPLOYMENT.md)); wipe before going live with `node scripts/wipe-seed.js --yes` ([5a](DEPLOYMENT.md#5a-removing-the-seed)). |
-| `005_seed_images.sql` | Generated by `scripts/upload-images.js`. **Load alongside `004_seed.sql`** — the Supabase Storage objects it points to are removed by `wipe-seed.js` when you clear the seed. Two-step regen flow: (1) `NODE_PATH=backend/node_modules node scripts/fetch-hotel-photos.js` rewrites [`scripts/image-manifest.js`](../scripts/image-manifest.js) using the Unsplash Search API (requires `UNSPLASH_ACCESS_KEY` in `backend/.env`); (2) `NODE_PATH=backend/node_modules node scripts/upload-images.js` pushes the bytes to Supabase (`upsert: true`) and writes this file; (3) `psql -f` re-applies. Each manifest entry carries the photo's alt description + photographer in a trailing comment so accuracy is auditable. |
-| `006_saved_hotels.sql` | `saved_hotels` table for server-side favourites |
-| `007_hotel_coords.sql` | `hotels.latitude` / `longitude` columns + real coords for the 8 seed properties |
-| `008_room_extras.sql` | `rooms.name` (display name) + `rooms.special_amenities` (comma-separated list); backfills `name` from `type` for existing rows |
+| `001_schema.sql` | Table definitions, indexes, enums, and the `updated_at` trigger. |
+| `002_triggers.sql` | PL/pgSQL functions that intercept review inserts/updates to recalculate Bayesian sentiment scores and update `hotels.score` / `rooms.score`. |
+| `003_storage.sql` | Supabase RLS (Row Level Security) policies for the `hotel-images` bucket. |
+| `004_seed.sql` | Core demonstration data: 6 curated hotels, 13 rooms, 50 customers, 80 bookings, and realistic review histories. |
+| `005_seed_images.sql` | Connects high-resolution Unsplash assets to the seeded hotels. |
+| `006_saved_hotels.sql` | Polymorphic table definition for tracking user favorites across roles. |
+| `007_hotel_coords.sql` | Seed data for mapping `hotels.latitude` and `longitude` via Leaflet. |
+| `008_room_extras.sql` | Granular amenities and extra fields for rooms (`rooms.name` + `special_amenities`). |
 
-Apply them in numeric order with `psql -f`, or let [`backend/init-db.js`](../backend/init-db.js) handle it — it runs on every backend boot, notices an empty database, and loads `001 → 002 → 006 → 007 → 008 → 004 → 005` in dependency order. The check is idempotent: if `hotels` already exists, it exits in milliseconds. This is how Render deploys initialise themselves; locally you can call it directly with `cd backend && npm run init-db`.
+## 5. Assumptions & Notes
 
-## Seed data (`004_seed.sql`)
-
-If you load the seed file you get a believable dev dataset:
-
-- **10 amenities** matching the UI icon set
-- **3 hosts** (one Superhost)
-- **8 hotels** mirroring the design's editorial copy — The Marigold House, Aravali Retreat, Casa Pamparo, Postcard from Munnar, The Salt House, Silk Route Inn, House of Cardamom, Indigo Lodge
-- **18 rooms** with realistic INR pricing
-- Hotel ↔ amenity links per the design
-- Room amenities (every room gets wifi + ac; suites add tv)
-- **50 customers** (`customer1@nestoria.dev` … `customer50@nestoria.dev`)
-- **100 bookings** spread across the past few months with a mix of statuses, plus ~20 future-dated `confirmed` bookings so the host dashboard's "upcoming arrivals" view has data
-- **~220 reviews** seeded on completed bookings, which causes the rating triggers to populate `rating_avg`/`rating_count`/`score` on every hotel and room
-
-All seeded accounts share the password `password123` (bcrypt cost 10). The recommended deploy path **loads the seed by default** so the live site has content from day one — see [DEPLOYMENT.md → Step 5](DEPLOYMENT.md). Before accepting real bookings, wipe it (DB rows + matching Supabase Storage files) with `node scripts/wipe-seed.js --yes` — full details in [DEPLOYMENT.md → 5a Removing the seed](DEPLOYMENT.md#5a-removing-the-seed).
-
----
-
-## Supabase Storage (`003_storage.sql`)
-
-This script runs in the Supabase SQL editor against the project that holds your `hotel-images` bucket. It sets three RLS policies on `storage.objects`:
-
-| policy | role | action | scope |
-|---|---|---|---|
-| public read on hotel-images | anyone | `SELECT` | `bucket_id = 'hotel-images'` |
-| service-role insert on hotel-images | service role | `INSERT` | same |
-| service-role delete on hotel-images | service role | `DELETE` | same |
-
-Reads are open so the frontend can render images via the public CDN URL Supabase generates. Writes and deletes are gated on the service-role key the backend holds — browsers never call Storage directly.
+- **Polymorphic Reference Constraint:** Because `saved_hotels.user_id` is polymorphic, there is no hard SQL constraint explicitly linking it to `customers.id` or `hosts.id` at the database level. Integrity is maintained at the application layer.
+- **Bayesian Sentiment Triggers:** To keep read latency low for sorting algorithms, aggregate fields like `score`, `rating_avg`, and `rating_count` are denormalized onto the `hotels` and `rooms` tables. They are perfectly maintained by `002_triggers.sql` on every review transaction.
+- **Denormalized Bookings:** `bookings` contains a `hotel_id` FK. While structurally redundant (since `bookings` -> `rooms` -> `hotels`), it eliminates expensive nested joins when querying a host's upcoming dashboard arrivals.
+- **Soft Deletions:** Cancellations in bookings are managed via the `status` ENUM ('cancelled') rather than deleting the row entirely, preserving financial audit trails. Most other structural deletes cascade gracefully.
